@@ -177,8 +177,15 @@ function createTelemetryQueue() {
     try {
       while (pending.length > 0) {
         const next = pending.shift();
-        if (next) {
+        if (!next) continue;
+        // Telemetry is best effort: one bad payload (a circular or BigInt value
+        // in tool details) must not reject drain() and end the host.
+        try {
           await runHookAsync(next);
+        } catch (error) {
+          if (process.env.MEMORIX_DEBUG === '1') {
+            console.error('[memorix] telemetry hook failed:', next.hook_event_name, error?.message ?? error);
+          }
         }
       }
     } finally {

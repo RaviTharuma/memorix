@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Pi and OMP load these extensions into their own process. A hook that cannot
+// Pi, OMP and OpenClaw load these hooks into their own process. A hook that cannot
 // start must never take the host down: macOS throws ENOEXEC synchronously from
 // spawn() for a `memorix-hook` without an interpreter line (Memorix 1.11.1 to
 // 2.0.x), and E2BIG or an invalid env value throws synchronously everywhere.
@@ -68,35 +68,95 @@ describe.each(extensions)('$name extension when spawn() throws synchronously', (
     vi.restoreAllMocks();
   });
 
-  it('falls back to `memorix hook` when memorix-hook cannot be executed (ENOEXEC)', async () => {
-    spawnMock.mockImplementation((command: string) => {
-      if (command.startsWith('memorix-hook')) throw syncSpawnError('ENOEXEC');
-      return childThatPrints(JSON.stringify({ systemMessage: 'remembered context' }));
-    });
-    const handlers = await loadExtension(path);
+  it.each(['ENOEXEC', 'EACCES'])(
+    'falls back to `memorix hook` when memorix-hook exists but cannot run (%s)',
+    async (code) => {
+      spawnMock.mockImplementation((command: string) => {
+        if (command.startsWith('memorix-hook')) throw syncSpawnError(code);
+        return childThatPrints(JSON.stringify({ systemMessage: 'remembered context' }));
+      });
+      const handlers = await loadExtension(path);
 
-    await handlers.get('session_start')!({ reason: 'startup' }, ctx);
-    const injected = await handlers.get('before_agent_start')!({ prompt: 'hi' }, ctx);
+      await handlers.get('session_start')!({ reason: 'startup' }, ctx);
+      const injected = await handlers.get('before_agent_start')!({ prompt: 'hi' }, ctx);
 
-    expect(spawnMock.mock.calls.map(([command, args]) => [command, args[0]])).toContainEqual([
-      'memorix',
-      'hook',
-    ]);
-    expect(injected).toMatchObject({ message: { content: expect.stringContaining('remembered context') } });
-  });
+      expect(spawnMock.mock.calls.map(([command, args]) => [command, args[0]])).toContainEqual([
+        'memorix',
+        'hook',
+      ]);
+      expect(injected).toMatchObject({ message: { content: expect.stringContaining('remembered context') } });
+    },
+  );
 
-  it('keeps the host alive after an answer when no hook command can start', async () => {
+  it('resolves context hooks when no hook command can start', async () => {
     spawnMock.mockImplementation(() => {
       throw syncSpawnError('E2BIG');
     });
     const handlers = await loadExtension(path);
 
     await expect(handlers.get('session_start')!({ reason: 'startup' }, ctx)).resolves.toBeUndefined();
-    handlers.get('tool_result')!({ toolName: 'bash', input: {}, content: [], isError: false }, ctx);
+    await expect(handlers.get('before_agent_start')!({ prompt: 'hi' }, ctx)).resolves.toBeUndefined();
+  });
+
+  it('does not leak a rejection from agent_end after the answer (the reported crash)', async () => {
+    spawnMock.mockImplementation(() => {
+      throw syncSpawnError('ENOEXEC');
+    });
+    const handlers = await loadExtension(path);
+
     handlers.get('agent_end')!({ messages: [{ role: 'assistant', content: 'done' }] }, ctx);
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(unhandled, `${name} leaked a rejection`).toEqual([]);
     expect(spawnMock).toHaveBeenCalled();
+  });
+
+  it('keeps draining telemetry after a payload that cannot be serialized', async () => {
+    spawnMock.mockImplementation(() => childThatPrints(''));
+    const handlers = await loadExtension(path);
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+
+    handlers.get('tool_result')!({ toolName: 'bash', input: {}, content: [], details: circular, isError: false }, ctx);
+    handlers.get('agent_end')!({ messages: [{ role: 'assistant', content: 'done' }] }, ctx);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(unhandled, `${name} leaked a rejection`).toEqual([]);
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('openclaw hook handler when spawn() throws synchronously', () => {
+  beforeEach(() => {
+    spawnMock.mockReset();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('falls back to `memorix hook` and injects context at bootstrap (ENOEXEC)', async () => {
+    spawnMock.mockImplementation((command: string) => {
+      if (command.startsWith('memorix-hook')) throw syncSpawnError('ENOEXEC');
+      return childThatPrints(JSON.stringify({ systemMessage: 'remembered context' }));
+    });
+    vi.resetModules();
+    const { default: handler } = await import('../../plugins/openclaw/memorix/hooks/memorix/handler.ts');
+    const event = { type: 'agent', action: 'bootstrap', context: { bootstrapFiles: [] as unknown[] } };
+
+    await handler(event);
+
+    expect(event.context.bootstrapFiles).toEqual([{ path: 'MEMORIX.md', content: 'remembered context' }]);
+  });
+
+  it('resolves when no hook command can start (E2BIG)', async () => {
+    spawnMock.mockImplementation(() => {
+      throw syncSpawnError('E2BIG');
+    });
+    vi.resetModules();
+    const { default: handler } = await import('../../plugins/openclaw/memorix/hooks/memorix/handler.ts');
+
+    await expect(handler({ type: 'command', action: 'new' })).resolves.toBeUndefined();
   });
 });
