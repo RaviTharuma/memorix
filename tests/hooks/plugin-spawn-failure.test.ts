@@ -81,7 +81,7 @@ describe.each(extensions)('$name extension when spawn() throws synchronously', (
       const injected = await handlers.get('before_agent_start')!({ prompt: 'hi' }, ctx);
 
       expect(spawnMock.mock.calls.map(([command, args]) => [command, args[0]])).toContainEqual([
-        'memorix',
+        process.platform === 'win32' ? 'memorix.cmd' : 'memorix',
         'hook',
       ]);
       expect(injected).toMatchObject({ message: { content: expect.stringContaining('remembered context') } });
