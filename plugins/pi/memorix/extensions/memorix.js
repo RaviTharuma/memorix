@@ -59,6 +59,10 @@ function spawnCommandAsync(command, args, input, timeoutMs = HOOK_TIMEOUT_MS) {
     let stdout = '';
     let stderr = '';
     let settled = false;
+    // Declared before finish(): spawn() can throw synchronously (E2BIG, or
+    // ENOEXEC on macOS for a script without an interpreter line), and the catch
+    // below settles before any timer exists.
+    let timer;
     const finish = (outcome) => {
       if (settled) return;
       settled = true;
@@ -79,7 +83,7 @@ function spawnCommandAsync(command, args, input, timeoutMs = HOOK_TIMEOUT_MS) {
       return;
     }
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       try {
         child.kill();
       } catch {
@@ -127,7 +131,9 @@ async function runHookAsync(payload) {
     result = await spawnCommandAsync(hookBin, ['--agent', 'pi'], data);
     // Fall back to `memorix hook` if an older installation lacks `memorix-hook`.
     const missingBin =
-      result.error?.code === 'ENOENT' ||
+      // ENOEXEC/EACCES: present but not runnable, e.g. a memorix-hook shipped
+      // without its interpreter line. `memorix hook` still works there.
+      ['ENOENT', 'ENOEXEC', 'EACCES'].includes(result.error?.code) ||
       (result.status === 127) ||
       (process.platform === 'win32' && result.status === 1 && /is not recognized/i.test(result.stderr));
     if (missingBin) {
