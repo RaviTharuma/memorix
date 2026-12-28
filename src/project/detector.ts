@@ -10,7 +10,7 @@
  *   - no .git → null                               (not a project)
  */
 
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { ProjectInfo, DetectionResult, DetectionFailure } from '../types.js';
@@ -20,8 +20,10 @@ import type { ProjectInfo, DetectionResult, DetectionFailure } from '../types.js
  * Returns null if no .git directory is found — caller must handle this.
  * @param cwd - Working directory to detect from (defaults to process.cwd())
  */
-export function detectProject(cwd?: string): ProjectInfo | null {
-  return detectProjectWithDiagnostics(cwd).project;
+type DetectionOptions = { gitProbeTimeoutMs: number };
+
+export function detectProject(cwd?: string, options?: DetectionOptions): ProjectInfo | null {
+  return detectProjectWithDiagnostics(cwd, options).project;
 }
 
 /**
@@ -29,7 +31,7 @@ export function detectProject(cwd?: string): ProjectInfo | null {
  * Returns both the project (if found) and a failure descriptor (if not).
  * Callers can use failure.reason to produce actionable error messages.
  */
-export function detectProjectWithDiagnostics(cwd?: string): DetectionResult {
+export function detectProjectWithDiagnostics(cwd?: string, options?: DetectionOptions): DetectionResult {
   const basePath = cwd ?? process.cwd();
 
   // Check: does the path exist?
@@ -56,7 +58,7 @@ export function detectProjectWithDiagnostics(cwd?: string): DetectionResult {
   }
 
   // Check: git root
-  const gitRootResult = getGitRootWithDiagnostics(basePath);
+  const gitRootResult = getGitRootWithDiagnostics(basePath, options?.gitProbeTimeoutMs);
   if (!gitRootResult.root) {
     return {
       project: null,
@@ -69,7 +71,11 @@ export function detectProjectWithDiagnostics(cwd?: string): DetectionResult {
   }
 
   const gitRoot = gitRootResult.root;
-  const gitRemote = getGitRemote(gitRoot);
+  const gitRemote = getGitRemote(gitRoot, options?.gitProbeTimeoutMs);
+  if (gitRemote === undefined) {
+    return { project: null, failure: { reason: 'git_worktree_error', path: gitRoot,
+      detail: 'Git timed out while resolving the project remote.' } };
+  }
 
   if (gitRemote) {
     const id = normalizeGitRemote(gitRemote);
@@ -95,7 +101,7 @@ function getGitRoot(cwd: string): string | null {
  * Get git root with diagnostic failure info.
  * Distinguishes: no_git, git_worktree_error, git_safe_directory.
  */
-function getGitRootWithDiagnostics(cwd: string): { root: string | null; failure: DetectionFailure | null } {
+function getGitRootWithDiagnostics(cwd: string, timeout?: number): { root: string | null; failure: DetectionFailure | null } {
   // Fast path: walk up to find .git directory (instant, no subprocess)
   let dir = path.resolve(cwd);
   const fsRoot = path.parse(dir).root;
@@ -122,13 +128,7 @@ function getGitRootWithDiagnostics(cwd: string): { root: string | null; failure:
 
   // Slow path: git CLI for edge cases (submodules, worktrees, bare repos)
   try {
-    const root = execSync('git -c safe.directory=* rev-parse --show-toplevel', {
-      cwd,
-      encoding: 'utf-8',
-      stdio: ['pipe', 'pipe', 'pipe'],
-      timeout: 5000,
-      windowsHide: true,
-    }).trim();
+    const root = probeGit(cwd, ['rev-parse', '--show-toplevel'], timeout);
     return root ? { root, failure: null } : { root: null, failure: null };
   } catch (err) {
     // Inspect stderr only: err.message echoes the command line, whose own
@@ -156,22 +156,29 @@ function getGitRootWithDiagnostics(cwd: string): { root: string | null; failure:
  * Get the Git remote URL for the given directory.
  * Returns null if not a git repository or no remote configured.
  */
-function getGitRemote(cwd: string): string | null {
+function probeGit(cwd: string, args: string[], timeout?: number): string {
+  return execFileSync('git', ['-c', 'safe.directory=*', ...args], {
+    cwd,
+    encoding: 'utf-8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: timeout ?? 5000,
+    ...(timeout === undefined ? {} : { killSignal: 'SIGKILL' as const }),
+    windowsHide: true,
+  }).trim();
+}
+
+function getGitRemote(cwd: string, timeout?: number): string | null | undefined {
   // Fast path: read .git/config directly (instant, no subprocess)
   const fsRemote = readGitConfigRemote(cwd);
   if (fsRemote) return fsRemote;
 
   // Slow path: git CLI for edge cases (submodules, worktrees, non-standard layouts)
   try {
-    const remote = execSync('git -c safe.directory=* remote get-url origin', {
-      cwd,
-      encoding: 'utf-8',
-      stdio: ['pipe', 'pipe', 'pipe'],
-      timeout: 5000,
-      windowsHide: true,
-    }).trim();
+    const remote = probeGit(cwd, ['remote', 'get-url', 'origin'], timeout);
     return remote || null;
-  } catch {
+  } catch (err) {
+    // A timed-out lookup is not evidence that this is a local-only repository.
+    if (timeout !== undefined && (err as NodeJS.ErrnoException).code === 'ETIMEDOUT') return undefined;
     return null;
   }
 }

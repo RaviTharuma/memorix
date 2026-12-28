@@ -192,7 +192,7 @@ export async function recallForPrompt(input: NormalizedHookInput) {
   const local = localRequest(input.userPrompt);
   if (!query && !local) return;
   const { detectProject } = await import('../project/detector.js');
-  const project = detectProject(input.cwd);
+  const project = detectProject(input.cwd, { gitProbeTimeoutMs: 250 });
   if (!project) return;
   const { getBaseDataDir } = await import('../store/persistence.js');
   const dir = getBaseDataDir();

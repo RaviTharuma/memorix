@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
 import { countTextTokens } from '../../src/compact/token-budget.js';
 import { promptBudget } from '../../src/compact/prompt-budget.js';
-import { promptEvidence, recallQuery } from '../../src/hooks/prompt-recall.js';
+import { promptEvidence, recallForPrompt, recallQuery } from '../../src/hooks/prompt-recall.js';
 import { executeHookRequest, handleHookEvent } from '../../src/hooks/handler.js';
 import { normalizeHookInput } from '../../src/hooks/normalizer.js';
 import { MemoryFeedbackStore } from '../../src/memory/feedback.js';
@@ -72,6 +72,19 @@ describe('project prompt hooks with real SQLite', () => {
     (await storeObservation({ projectId: project ?? projectId, entityName: title, type: 'decision', title, narrative })).observation.id;
   const ask = (text: string) => promptEvidence(dir, projectId, dir, recallQuery(text)!);
   const query = 'Which TCP port does the Orchid worker use?';
+
+  it.skipIf(process.platform === 'win32')('skips prompt recall when Git project resolution stalls', async () => {
+    await add('Orchid worker', 'Orchid worker TCP port is 4911.');
+    const bin = join(dir, 'bin');
+    await mkdir(bin);
+    await writeFile(join(bin, 'git'), '#!/bin/sh\nexec sleep 2\n', { mode: 0o755 });
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+    const input = normalizeHookInput({ _memorix_agent: 'codex', cwd: dir, session_id: 'slow-git',
+      hook_event_name: 'UserPromptSubmit', prompt: query });
+    const start = performance.now();
+    await expect(recallForPrompt(input)).resolves.toBeUndefined();
+    expect(performance.now() - start).toBeLessThan(1500);
+  });
 
   it('does not use a commit body to break ties between equally relevant subjects', async () => {
     const commit = (title: string, narrative: string) => storeObservation({
