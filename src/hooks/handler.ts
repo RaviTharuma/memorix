@@ -315,8 +315,8 @@ function buildObservation(
 async function getHookInjectionMode(input: NormalizedHookInput): Promise<HookInjectionMode> {
   try {
     const { getBehaviorConfig } = await import('../config/behavior.js');
-    const { detectProject } = await import('../project/detector.js');
-    const root = input.cwd ? detectProject(input.cwd)?.rootPath ?? input.cwd : undefined;
+    const { getGitRoot } = await import('../project/detector.js');
+    const root = input.cwd ? getGitRoot(input.cwd, { gitProbeTimeoutMs: 250 }) ?? input.cwd : undefined;
     return getBehaviorConfig({ projectRoot: root }).sessionInject;
   } catch {
     return 'minimal';

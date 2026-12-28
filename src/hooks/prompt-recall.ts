@@ -178,11 +178,11 @@ export async function capturePersonalPrompt(input: NormalizedHookInput) {
   const { getBaseDataDir } = await import('../store/persistence.js');
   const dir = getBaseDataDir();
   if (!existsSync(join(dir, 'memorix.db'))) return false;
-  const { detectProject } = await import('../project/detector.js');
-  const project = detectProject(input.cwd);
-  if (!project) return false;
+  const { getGitRoot } = await import('../project/detector.js');
+  const root = getGitRoot(input.cwd, { gitProbeTimeoutMs: 250 });
+  if (!root) return false;
   const { learnLocalPrompt } = await import('../memory/local-context.js');
-  return learnLocalPrompt(dir, project.rootPath, input.userPrompt);
+  return learnLocalPrompt(dir, root, input.userPrompt);
 }
 
 export async function recallForPrompt(input: NormalizedHookInput) {

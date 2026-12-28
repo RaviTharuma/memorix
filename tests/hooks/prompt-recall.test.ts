@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
 import { countTextTokens } from '../../src/compact/token-budget.js';
 import { promptBudget } from '../../src/compact/prompt-budget.js';
-import { promptEvidence, recallForPrompt, recallQuery } from '../../src/hooks/prompt-recall.js';
+import { promptEvidence, recallQuery } from '../../src/hooks/prompt-recall.js';
 import { executeHookRequest, handleHookEvent } from '../../src/hooks/handler.js';
 import { normalizeHookInput } from '../../src/hooks/normalizer.js';
 import { MemoryFeedbackStore } from '../../src/memory/feedback.js';
@@ -82,7 +82,8 @@ describe('project prompt hooks with real SQLite', () => {
     const input = normalizeHookInput({ _memorix_agent: 'codex', cwd: dir, session_id: 'slow-git',
       hook_event_name: 'UserPromptSubmit', prompt: query });
     const start = performance.now();
-    await expect(recallForPrompt(input)).resolves.toBeUndefined();
+    const result = await handleHookEvent(input, { deferMaintenance: true });
+    expect(result.output).toEqual({ continue: true });
     expect(performance.now() - start).toBeLessThan(1500);
   });
 

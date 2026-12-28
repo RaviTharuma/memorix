@@ -93,8 +93,8 @@ export function detectProjectWithDiagnostics(cwd?: string, options?: DetectionOp
  * Get the Git repository root directory.
  * Returns null if not inside a git repository.
  */
-function getGitRoot(cwd: string): string | null {
-  return getGitRootWithDiagnostics(cwd).root;
+export function getGitRoot(cwd: string, options?: DetectionOptions): string | null {
+  return getGitRootWithDiagnostics(cwd, options?.gitProbeTimeoutMs).root;
 }
 
 /**
